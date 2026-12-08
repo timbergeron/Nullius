@@ -2,11 +2,12 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { KnowledgeManager } from "../src/knowledge/manager.js";
+import { KnowledgeManager, knowledgeDirectories } from "../src/knowledge/manager.js";
 import { runAnswerCases } from "../src/knowledge/answer-evaluation.js";
 import { OpenRouterClient } from "../src/openrouter.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const directories = knowledgeDirectories(root);
 const help = "Usage: npm run knowledge:test-answers -- --live [--corrections] [--case ID]\nThis makes paid OpenRouter calls: two per normal case, one per correction case. It does not post to Discord or consume its daily premium quota.";
 
 async function main() {
@@ -23,7 +24,7 @@ async function main() {
     else throw new Error(`Unknown or incomplete option: ${arg}\n${help}`);
   }
   if (!live) throw new Error(`Explicit --live is required.\n${help}`);
-  const { cases: allCases } = JSON.parse(await readFile(path.join(root, "knowledge-packs/qssm/answer-evaluations.json"), "utf8"));
+  const { cases: allCases } = JSON.parse(await readFile(path.join(directories.packsDirectory, "qssm/answer-evaluations.json"), "utf8"));
   const cases = allCases.filter((item) => !selected || item.id === selected);
   if (!cases.length) throw new Error(`Unknown answer case: ${selected}`);
   // Validate committed assertions before spending anything.
@@ -36,7 +37,7 @@ async function main() {
   const model = process.env.QSSM_OPENROUTER_MODEL?.trim() || "openai/gpt-6.1-sol";
   const reviewModel = process.env.QSSM_PREMIUM_OPENROUTER_MODEL?.trim() || model;
   console.log(JSON.stringify({ mode: corrections ? "correction" : "answer", cases: cases.length, model, reviewModel }));
-  const manager = await new KnowledgeManager({ packsDirectory: path.join(root, "knowledge-packs"), indexDirectory: path.join(root, "data/knowledge") }).init();
+  const manager = await new KnowledgeManager(directories).init();
   try {
     const openRouter = new OpenRouterClient({ model, maxOutputTokens: 3000, retryOutputTokens: 6000, publicUrl: process.env.PUBLIC_URL || "http://localhost:3000" });
     const reports = await runAnswerCases({ cases, knowledgeManager: manager, openRouter, apiKey, model, reviewModel, corrections,

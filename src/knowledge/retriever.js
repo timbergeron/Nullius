@@ -15,11 +15,14 @@ const MAX_TOKENS = 24;
 const FTS_LIMIT = 120;
 const KIND_LIMIT = 10;
 const COMMON_TERM_RATIO = 0.1;
+const MAX_CACHED_TERMS = 5000;
 // "when did", "what changed", "why does" are answered by history, not by current code.
 // "where is", "which file", "how is it implemented" are answered by code, not by a catalog row.
 const LOCATION_INTENT = /\bwhich\b[^?]{0,80}\bfile\b|\b(where|which file|what file|located|location|implement\w*|defined|handles?|handled|source file)\b/i;
 const DOCUMENTATION_INTENT = /\b(readme|documentation|manual|build|building|install|installation|on disk|folder|directories|directory|organis[ez]\w*)\b/i;
-const SETTING_INTENT = /\b(cvar|variable|setting|sets|configure)\b/i;
+const SETTING_INTENT = /\b(cvar|variable|setting|sets|configure|disable|enable|toggle)\b|\bhow (?:do|can|would) i\b|\bhow to\b|\b(?:turn|switch) (?:\w+ ){0,3}?(?:on|off|up|down)\b/i;
+const CONTEXT_REFERENCE = /\b(this|that|it|its|these|those|they|them|above|same|explain)\b/i;
+const CONTEXT_WEIGHT = 0.5;
 const HISTORY_INTENT = /\b(when|why|changed|changes|recent|recently|history|commits?|touched?|regress\w*|introduced|added|removed|broke|broken|since)\b/i;
 
 export function questionTokens(question) {
@@ -128,6 +131,7 @@ export class PackIndex {
     } catch {
       common = false;
     }
+    if (this.termFrequency.size >= MAX_CACHED_TERMS) this.termFrequency.clear();
     this.termFrequency.set(token.lower, common);
     return common;
   }
@@ -158,6 +162,31 @@ export class PackIndex {
     }
   }
 
+  toResult(chunk, score, reasons) {
+    const source = this.manifest.sources.find((item) => item.id === chunk.source_id);
+    let url = chunk.url;
+    // A CSV address downloads a file instead of opening a page, so it is not a useful link.
+    if (source?.type === "csv") url = "";
+    else if (source?.urlTemplate?.endsWith("#L{startLine}") && chunk.start_line) {
+      url = url.replace(/#L\d+$/, `#L${chunk.start_line}`);
+    }
+    return {
+      packId: this.manifest.id,
+      score,
+      reasons,
+      kind: chunk.kind,
+      sourceId: chunk.source_id,
+      locator: chunk.locator,
+      title: chunk.title,
+      heading: chunk.heading,
+      url,
+      revision: chunk.revision,
+      startLine: chunk.start_line,
+      endLine: chunk.end_line,
+      body: chunk.body,
+    };
+  }
+
   symbolKind(name) {
     return this.knownSymbolStatement.get(String(name).toLowerCase())?.kind || "";
   }
@@ -176,15 +205,11 @@ export class PackIndex {
         seen.add(row.chunk_id);
         return true;
       })
-      .map(({ row, chunk }) => ({
-        packId: this.manifest.id,
-        score: (this.authority.get(chunk.source_id) ?? 0.5) * row.weight,
-        reasons: [`${row.kind} ${row.name}`],
-        kind: chunk.kind, sourceId: chunk.source_id, locator: chunk.locator,
-        title: chunk.title, heading: chunk.heading, url: chunk.url,
-        revision: chunk.revision, startLine: chunk.start_line, endLine: chunk.end_line,
-        body: chunk.body,
-      }))
+      .map(({ row, chunk }) => this.toResult(
+        chunk,
+        (this.authority.get(chunk.source_id) ?? 0.5) * row.weight,
+        [`${row.kind} ${row.name}`],
+      ))
       .sort((left, right) => right.score - left.score);
   }
 
@@ -258,6 +283,28 @@ export class PackIndex {
     return [...candidates.values()];
   }
 
+  retrieveInContext(question, context = "") {
+    if (!context?.trim()) return this.retrieve(question);
+    const tokens = questionTokens(question).filter((token) => !this.contextTerms.has(token.lower));
+    const combined = `${question}\n${context}`;
+    const standsAlone = tokens.some((token) => token.identifierLike && this.hasSymbol(token.lower)) ||
+      tokens.length >= 2 && !CONTEXT_REFERENCE.test(question);
+    if (!standsAlone) return this.retrieve(combined);
+    const primary = this.retrieve(question);
+    if (!primary.length) return this.retrieve(combined);
+    // Spare room goes to exact names mentioned nearby, never to loosely matching chatter.
+    const key = (result) => `${result.sourceId}\0${result.locator}\0${result.startLine}\0${result.body}`;
+    const seen = new Set(primary.map(key));
+    const named = questionTokens(context)
+      .filter((token) => token.identifierLike && this.hasSymbol(token.lower))
+      .map((token) => token.raw).join(" ");
+    const floor = primary.at(-1).score;
+    const extra = (named ? this.retrieve(named) : [])
+      .filter((result) => !seen.has(key(result)))
+      .map((result) => ({ ...result, score: Math.min(floor, Number((result.score * CONTEXT_WEIGHT).toFixed(4))) }));
+    return [...primary, ...extra];
+  }
+
   retrieve(question) {
     const tokens = questionTokens(question).filter((token) => !this.contextTerms.has(token.lower));
     if (!tokens.length) return [];
@@ -325,21 +372,7 @@ export class PackIndex {
 
       perDocument.set(item.chunk.document_id, used + 1);
       characters += item.chunk.body.length;
-      results.push({
-        packId: this.manifest.id,
-        score: Number(item.score.toFixed(4)),
-        reasons: item.reasons,
-        kind: item.chunk.kind,
-        sourceId: item.chunk.source_id,
-        locator: item.chunk.locator,
-        title: item.chunk.title,
-        heading: item.chunk.heading,
-        url: item.chunk.url,
-        revision: item.chunk.revision,
-        startLine: item.chunk.start_line,
-        endLine: item.chunk.end_line,
-        body: item.chunk.body,
-      });
+      results.push(this.toResult(item.chunk, Number(item.score.toFixed(4)), item.reasons));
     }
     return results;
   }

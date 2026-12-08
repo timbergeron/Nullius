@@ -17,6 +17,7 @@ import {
 import { OpenRouterError } from "./openrouter.js";
 import { RequestQueue } from "./queue.js";
 import { maintainTyping } from "./typing.js";
+import { linkCitations } from "./knowledge/citations.js";
 import { messageMedia, prepareConversationMedia } from "./media.js";
 
 function splitRawMessage(text, limit) {
@@ -26,7 +27,11 @@ function splitRawMessage(text, limit) {
     let splitAt = remaining.lastIndexOf("\n\n", limit);
     if (splitAt < limit * 0.45) splitAt = remaining.lastIndexOf("\n", limit);
     if (splitAt < limit * 0.5) splitAt = remaining.lastIndexOf(" ", limit);
-    if (splitAt < limit * 0.5) splitAt = limit;
+    if (splitAt < limit * 0.5) {
+      splitAt = limit;
+      // Never cut an emoji in half between two messages.
+      if (splitAt > 1 && /[\uD800-\uDBFF]/.test(remaining[splitAt - 1])) splitAt -= 1;
+    }
     parts.push(remaining.slice(0, splitAt).trimEnd());
     let delimiterLength = 0;
     if (remaining.startsWith("\n\n", splitAt)) delimiterLength = 2;
@@ -58,6 +63,16 @@ export function splitDiscordMessage(text, limit = 1900) {
   });
 }
 
+// Discord API errors carry the rejected request body, which holds the reply text.
+function loggableError(error) {
+  return {
+    name: error?.name,
+    status: error?.status,
+    code: error?.code,
+    stack: error?.stack || String(error),
+  };
+}
+
 async function replyWithoutPings(message, text) {
   const parts = splitDiscordMessage(text);
   if (!parts.length) return;
@@ -72,7 +87,7 @@ async function replyWithoutPings(message, text) {
 
 // A contextual question is often just "@Nullius explain this", so a directly referenced
 // message and the most recent conversation carry the terms worth searching for.
-function retrievalQuery(context, question, botId) {
+function retrievalContext(context, botId) {
   const invocation = context.at(-1);
   const history = context.slice(0, -1);
   const referencedId = invocation?.reference?.messageId;
@@ -83,11 +98,10 @@ function retrievalQuery(context, question, botId) {
   for (const message of [referenced, ...history.slice(-4)]) {
     if (message?.id) selected.set(message.id, message);
   }
-  const quoted = [...selected.values()]
+  return [...selected.values()]
     .map((message) => stripBotMention(message.content || "", botId).slice(0, 500))
     .filter(Boolean)
     .join("\n");
-  return [question, quoted].filter(Boolean).join("\n");
 }
 
 export function createBot({ config, store, openRouter, knowledge = null, logger = console }) {
@@ -103,6 +117,10 @@ export function createBot({ config, store, openRouter, knowledge = null, logger 
   client.once(Events.ClientReady, (readyClient) => {
     readyClient.user.setPresence({ status: "online" });
     logger.info(`Nullius is online as ${readyClient.user.tag}`);
+  });
+  // Without a listener, Node treats a client "error" event as fatal and exits.
+  client.on(Events.Error, (error) => {
+    logger.error("Discord client error", loggableError(error));
   });
 
   async function answerMessage(message, question, queueMetadata = {}) {
@@ -163,7 +181,8 @@ export function createBot({ config, store, openRouter, knowledge = null, logger 
       const retrieved = knowledge
         ? await knowledge.retrieve({
           packIds: refreshedConfig.knowledgePacks || [],
-          question: retrievalQuery(context, question, client.user.id),
+          question,
+          context: retrievalContext(context, client.user.id),
         })
         : null;
       if (retrieved) {
@@ -220,19 +239,26 @@ export function createBot({ config, store, openRouter, knowledge = null, logger 
       }
       if (usingTrial) await store.incrementTrial(message.guildId);
       else await store.addUsageCost(message.guildId, answer.cost);
-      await replyWithoutPings(message, answer.text);
+      await replyWithoutPings(message, linkCitations(answer.text, retrieved, answer.reviewEvidence));
       outcome = "answered";
     } catch (error) {
       logger.error("Failed to answer Discord message", {
         ...requestDetails,
         elapsedMs: Math.max(0, Date.now() - startedAt),
-        error,
+        error: loggableError(error),
       });
       let ownerKey = "";
       try {
         ownerKey = store.getOpenRouterKey(message.guildId);
       } catch {
         logger.error("Could not decrypt the server's OpenRouter key");
+      }
+      // Failed completions can still be billed, so they count toward the monthly limit.
+      const failedCost = Number(error?.cost) || 0;
+      if (ownerKey && failedCost > 0) {
+        await store.addUsageCost(message.guildId, failedCost).catch((usageError) => {
+          logger.error("Could not record failed request cost", loggableError(usageError));
+        });
       }
       const credentialProblem = error instanceof OpenRouterError && [401, 402, 403].includes(error.status);
       const response = credentialProblem && ownerKey

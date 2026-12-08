@@ -240,3 +240,18 @@ test("logs timeout metadata without prompts or credentials", async (t) => {
   assert.equal(JSON.stringify(entries).includes("Do not log this question"), false);
   assert.equal(JSON.stringify(entries).includes("secret"), false);
 });
+
+test("keeps the cost of a billed truncated attempt when the retry request fails", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return response(completion({ content: "Cut", finishReason: "length", cost: 0.02 }));
+    throw new DOMException("The operation timed out", "TimeoutError");
+  };
+  await assert.rejects(
+    client().complete({ apiKey: "secret", messages: [], sessionId: "s", userId: "u" }),
+    (error) => error.name === "TimeoutError" && error.cost === 0.02,
+  );
+});

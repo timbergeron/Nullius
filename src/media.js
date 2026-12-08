@@ -34,9 +34,9 @@ export function messageMedia(message) {
     images.push({
       ...image,
       messageId: message.id,
-      author: String(message.member?.displayName || message.author?.globalName || message.author?.username || "Someone").slice(0, 100),
+      author: String(message.member?.displayName || message.author?.globalName || message.author?.username || "Someone").slice(0, 100).toWellFormed(),
       createdTimestamp: Number(message.createdTimestamp) || 0,
-      caption: (message.content || "").slice(0, 500),
+      caption: (message.content || "").slice(0, 500).toWellFormed(),
     });
   }
   for (const attachment of message.attachments?.values?.() || []) {

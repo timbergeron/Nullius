@@ -180,3 +180,42 @@ test("chooses a readable text channel and prefers the system channel", () => {
   guild.systemChannelId = "unreadable";
   assert.equal(bestChannel(guild).id, "general");
 });
+
+for (const { name, guild, location, saved } of [
+  { name: "uses the server Discord authorized, not the one in the callback URL", guild: { id: "authorized" }, location: "/nullius/?installed=1", saved: ["authorized"] },
+  { name: "rejects a callback URL server that Discord did not authorize", guild: undefined, location: "/nullius/?error=missing-server", saved: [] },
+]) {
+  test(name, async (t) => {
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    globalThis.fetch = async (url, options) => {
+      if (String(url).endsWith("/oauth2/token")) return Response.json({ access_token: "token", guild });
+      if (String(url).endsWith("/users/@me")) return Response.json({ id: "installer" });
+      return originalFetch(url, options);
+    };
+    const configured = [];
+    const app = fixture({
+      client: { isReady: () => true, guilds: { fetch: async (id) => ({ id, channels: { cache: new Map([["c", {}]]) } }) } },
+      store: { getGuild: () => null, async ensureGuild({ guildId }) { configured.push(guildId); } },
+    });
+    await withServer(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/auth/discord/callback?state=s&code=c&guild_id=victim`, {
+        redirect: "manual", headers: { Cookie: "nullius_discord_state=s" },
+      });
+      assert.equal(response.headers.get("location"), location);
+      assert.deepEqual(configured, saved);
+    }, app);
+  });
+}
+
+test("answers malformed JSON with a plain error and the usual security headers", async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/nickname`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{nope",
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid-request" });
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  });
+});

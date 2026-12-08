@@ -11,6 +11,7 @@ const IDENTIFIER = /^[+-]?[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_RECORDS = 2000;
 const MAX_CHUNK = 4000;
+const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -27,9 +28,9 @@ function safePath(value) {
     value.split("/").every((part) => part && part !== "." && part !== "..");
 }
 
-async function git(root, args) {
+async function git(root, args, maxBuffer = 1024 * 1024) {
   const { stdout } = await run("git", ["-C", root, "--literal-pathspecs", ...args], {
-    encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 10000, windowsHide: true,
+    encoding: "utf8", maxBuffer, timeout: 10000, windowsHide: true,
   });
   return stdout;
 }
@@ -91,8 +92,9 @@ async function committedRevision(root, supplied, fallback) {
   return full;
 }
 
-function unchangedFiles(root, snapshot, current) {
+function compareRevisions(root, snapshot, current) {
   const cache = new Map();
+  const texts = new Map();
   async function blob(revision, file) {
     const raw = await git(root, ["ls-tree", "-z", revision, "--", file]);
     const records = raw.split("\0").filter(Boolean);
@@ -100,14 +102,53 @@ function unchangedFiles(root, snapshot, current) {
     const match = /^(100644|100755) blob ([a-f0-9]{40})\t(.+)$/.exec(records[0]);
     return match && match[3] === file ? match[2] : "";
   }
-  return (file) => {
-    if (!safePath(file)) return Promise.resolve(false);
+  function blobs(file) {
+    if (!safePath(file)) return Promise.resolve(["", ""]);
     if (!cache.has(file)) {
-      cache.set(file, Promise.all([blob(snapshot, file), blob(current, file)])
-        .then(([oldBlob, newBlob]) => Boolean(oldBlob && oldBlob === newBlob)).catch(() => false));
+      cache.set(file, Promise.all([blob(snapshot, file), blob(current, file)]).catch(() => ["", ""]));
     }
     return cache.get(file);
-  };
+  }
+  function lines(hash) {
+    if (!texts.has(hash)) {
+      texts.set(hash, git(root, ["cat-file", "blob", hash], MAX_SOURCE_BYTES)
+        .then((value) => value.split(/\r?\n/).map((line) => line.trim())).catch(() => []));
+    }
+    return texts.get(hash);
+  }
+  async function unchanged(file) {
+    const [oldBlob, newBlob] = await blobs(file);
+    return Boolean(oldBlob && oldBlob === newBlob);
+  }
+  // Busy engine files change constantly, usually nowhere near the setting a record describes.
+  // Returns the current line of a definition that is still identical and unambiguous, or 0.
+  async function currentLine(entry) {
+    const [oldBlob, newBlob] = await blobs(entry.file);
+    if (!oldBlob || !newBlob) return 0;
+    const [before, after] = await Promise.all([lines(oldBlob), lines(newBlob)]);
+    const definition = before[entry.line - 1] || "";
+    if (!literalDefinition(entry, definition)) return 0;
+    // Another definition of the same name could supply a different platform default.
+    const defines = (line) => definitionOf(entry, line);
+    if (before.filter(defines).length !== 1 || after.filter(defines).length !== 1) return 0;
+    return after.indexOf(definition) + 1;
+  }
+  return { unchanged, currentLine };
+}
+
+function definitionOf({ kind, name }, line) {
+  if (!line.includes(`"${name}"`)) return false;
+  if (kind === "cvar") return /\bcvar_t\b[^=]*=\s*\{/.test(line);
+  return kind === "command" ? /\bCmd_AddCommand\w*\s*\(/.test(line) : /\bCOM_CheckParm\w*\s*\(/.test(line);
+}
+
+// Defaults built from macros or platform branches live on other lines, so those
+// records still need their whole file to be unchanged.
+function literalDefinition(entry, line) {
+  if (!definitionOf(entry, line)) return false;
+  if (entry.defaultByPlatform !== undefined || entry.defaultExpression !== undefined) return false;
+  return entry.kind !== "cvar" || typeof entry.default === "string" &&
+    new RegExp(`"${entry.name}"\\s*,\\s*"([^"]*)"`).exec(line)?.[1] === entry.default;
 }
 
 function defaults(entry) {
@@ -124,7 +165,7 @@ function defaults(entry) {
   ].filter(Boolean);
 }
 
-function makeDocument({ locator, snapshot, url, metadata, prose, symbols, line = 1 }) {
+function makeDocument({ locator, snapshot, revision = snapshot, url, metadata, prose, symbols, line = 1 }) {
   const header = [...metadata, `Reviewed engine revision: ${snapshot}`, `Source: ${url}`].join("\n");
   if (header.length > 3000) return null;
   const size = MAX_CHUNK - header.length - 2;
@@ -138,7 +179,7 @@ function makeDocument({ locator, snapshot, url, metadata, prose, symbols, line =
       startLine: line, endLine: line, symbols });
     offset = end;
   }
-  return { kind: "wiki", locator, title: locator, revision: snapshot, url, chunks };
+  return { kind: "wiki", locator, title: locator, revision, url, chunks };
 }
 
 async function referenceDocument(entry, context) {
@@ -150,13 +191,20 @@ async function referenceDocument(entry, context) {
   const values = defaults(entry);
   if (!values) return null;
   const evidence = citation(entry.url, context.repo, context.snapshot);
-  if (!evidence || evidence.file !== entry.file || evidence.line !== entry.line ||
-    !await context.unchanged(entry.file)) return null;
-  return makeDocument({ locator: entry.name, snapshot: context.snapshot, url: evidence.url,
+  if (!evidence || evidence.file !== entry.file || evidence.line !== entry.line) return null;
+  const moved = !await context.unchanged(entry.file);
+  const line = moved ? await context.currentLine(entry) : entry.line;
+  if (!line) return null;
+  const encoded = entry.file.split("/").map(encodeURIComponent).join("/");
+  return makeDocument({ locator: entry.name, snapshot: context.snapshot,
+    revision: moved ? context.current : context.snapshot,
+    url: moved ? `${context.repo}/blob/${context.current}/${encoded}#L${line}` : evidence.url,
     metadata: [`${entry.kind}: ${entry.name}`, ...values, `Flags: ${entry.flags.join(", ") || "none"}`,
-      entry.origin ? `Origin: ${entry.origin}` : "", entry.category ? `Category: ${entry.category}` : ""].filter(Boolean),
+      entry.origin ? `Origin: ${entry.origin}` : "", entry.category ? `Category: ${entry.category}` : "",
+      moved ? "Note: the definition is unchanged in current source, but other code in its file changed after review. Prefer current source if it contradicts the description." : "",
+    ].filter(Boolean),
     prose: [entry.summary, entry.description].filter(Boolean).join("\n\n"),
-    line: entry.line,
+    line,
     symbols: [{ name: entry.name, kind: entry.kind, weight: 1, detail: values.join("; ") }],
   });
 }
@@ -186,7 +234,7 @@ async function faqDocument(answer, context, symbolKinds) {
   });
 }
 
-/** Import reviewed wiki facts only when their committed source blobs still match. */
+/** Import reviewed wiki facts only while the committed source they describe still matches. */
 export async function collectWiki(source, { manifest, env = process.env, logger, revisions = {} } = {}) {
   const documents = [];
   let revision = "";
@@ -210,7 +258,7 @@ export async function collectWiki(source, { manifest, env = process.env, logger,
     if (resolvedSnapshot !== snapshot) throw new Error("wiki snapshot unavailable");
     const digest = createHash("sha256").update(JSON.stringify({ reference, faq })).digest("hex").slice(0, 16);
     revision = `${snapshot}@${current}:sha256:${digest}`;
-    const context = { repo, snapshot, unchanged: unchangedFiles(engineRoot, snapshot, current) };
+    const context = { repo, snapshot, current, ...compareRevisions(engineRoot, snapshot, current) };
     const symbolKinds = new Map();
     records = reference.entries.length + faq.answers.length;
     for (const entry of reference.entries) {

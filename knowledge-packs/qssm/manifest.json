@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "qssm",
   "name": "QSS-M Expert",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Committed QSS-M engine source, revision-checked wiki reference and FAQ, the console catalog, project documentation, and commit history.",
   "activation": {
     "mode": "auto",
@@ -43,7 +43,7 @@
       "authority": 1,
       "mount": "qssm",
       "path": ".",
-      "ref": "HEAD",
+      "ref": "origin/qsrebase",
       "extractor": "c-source",
       "urlTemplate": "https://github.com/timbergeron/QSS-M/blob/{revision}/{path}#L{startLine}",
       "include": [
@@ -70,16 +70,12 @@
       "authority": 0.8,
       "mount": "qssm",
       "path": ".",
-      "ref": "HEAD",
+      "ref": "origin/qsrebase",
       "extractor": "auto",
       "urlTemplate": "https://github.com/timbergeron/QSS-M/blob/{revision}/{path}",
       "include": [
         "README.md",
         "BUILDING.html",
-        "Quakespasm.html",
-        "Quakespasm.txt",
-        "Quakespasm-Spiked.txt",
-        "Quakespasm-Music.txt",
         "macOS/**/*.md",
         "Misc/csqcharness/README.md"
       ],
@@ -138,7 +134,7 @@
       "authority": 0.6,
       "mount": "qssm",
       "path": ".",
-      "ref": "HEAD",
+      "ref": "origin/qsrebase",
       "maxCommits": 3000,
       "urlTemplate": "https://github.com/timbergeron/QSS-M/commit/{revision}"
     }

@@ -28,17 +28,12 @@ async function git(root, args) {
   return stdout;
 }
 
-async function repositoryRevision(root, ref = "HEAD", { includeDirty = false } = {}) {
-  const [hash, branch, dirty] = await Promise.all([
+async function repositoryRevision(root, ref = "HEAD") {
+  const [hash, branch] = await Promise.all([
     git(root, ["rev-parse", "--short", ref]).then((value) => value.trim()).catch(() => ""),
     git(root, ["rev-parse", "--abbrev-ref", ref]).then((value) => value.trim()).catch(() => ""),
-    includeDirty
-      ? git(root, ["status", "--porcelain", "--untracked-files=no"])
-        .then((value) => Boolean(value.trim())).catch(() => false)
-      : false,
   ]);
-  const label = branch && branch !== "HEAD" ? `${branch}@${hash}` : hash;
-  return dirty ? `${label}+dirty` : label;
+  return branch && branch !== "HEAD" ? `${branch}@${hash}` : hash;
 }
 
 function documentUrl(source, { relativePath, revision, startLine }) {
@@ -75,6 +70,8 @@ async function chunkFiles(source, {
       continue;
     }
     if (!text.trim()) continue;
+    // Headings, paragraphs and comment banners are all recognised by bare newlines.
+    text = text.replaceAll("\r\n", "\n");
     const textBytes = Buffer.byteLength(text);
     if (sourceBytes + textBytes > MAX_SOURCE_BYTES) {
       logger?.warn?.(

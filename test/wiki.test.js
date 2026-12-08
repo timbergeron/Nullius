@@ -146,3 +146,36 @@ test("wiki preserves null runtime defaults distinctly from the literal string nu
   assert.ok(runtime.includes("Default assigned at runtime."));
   assert.ok(result.documents[1].chunks[0].body.includes('Default: "null"'));
 });
+
+test("wiki keeps a reference whose definition survived unrelated edits and cites its current line", async (t) => {
+  const f = await fixture(t);
+  const file = "Quake/busy.c";
+  const definitions = [
+    'cvar_t kept = {"kept", "1", CVAR_ARCHIVE};',
+    'cvar_t redefined = {"redefined", "1"};',
+    'cvar_t macro = {"macro", MACRO_DEFAULT};',
+    'cvar_t branched = {"branched", "1"};',
+    'Cmd_AddCommand ("run_it", Run_f);',
+  ];
+  const commit = async (text) => {
+    await writeFile(path.join(f.engine, file), text);
+    git(f.engine, "add", ".");
+    git(f.engine, "commit", "-qm", "edit");
+    return git(f.engine, "rev-parse", "HEAD");
+  };
+  const snapshot = await commit(definitions.join("\n"));
+  const current = await commit(["// unrelated", ...definitions, 'static cvar_t branched = {"branched", "2"};']
+    .join("\n").replace('"redefined", "1"', '"redefined", "0"'));
+  const entry = (name, line, fields) => f.entry(name, file, { line, default: "1", url: `${repo}/blob/${snapshot}/${file}#L${line}`, ...fields });
+  const source = { repo, sha: snapshot };
+  await f.save([
+    entry("kept", 1), entry("redefined", 2), entry("macro", 3), entry("branched", 4),
+    entry("run_it", 5, { kind: "command", default: undefined }),
+  ], [f.faq("busy", file, { sha: snapshot, citations: [{ url: `${repo}/blob/${snapshot}/${file}#L1` }] })], { reference: { source }, faq: { source } });
+  const { documents } = await f.collect();
+  assert.deepEqual(documents.map((d) => d.locator), ["kept", "run_it"]);
+  assert.equal(documents[0].url, `${repo}/blob/${current}/${file}#L2`);
+  assert.equal(documents[0].revision, current);
+  assert.equal(documents[0].chunks[0].startLine, 2);
+  assert.match(documents[0].chunks[0].body, /Prefer current source/);
+});

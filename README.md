@@ -177,7 +177,13 @@ Searching needs `node:sqlite`, available without a startup flag on Node 22.13 an
 Where it is missing, Nullius logs one warning, disables knowledge packs, and keeps answering
 normally.
 
-At answer time Nullius looks up exact symbols first, then runs full-text search, then
+A question that stands on its own is searched by its own words. Nearby chat fills in short or
+referential questions such as "what does this do?" and can add settings named in it, but banter
+does not compete with the question. Evaluations can include a `context` string to test this.
+Citations in the final answer become short links to the exact source line, using only URLs from
+retrieved evidence.
+
+At answer time Nullius looks up exact symbols first, then runs stemmed full-text search, then
 reranks by source authority, exact evidence, how many chunks of one document matched, and by what the
 question is asking for — a question about *when* something changed retrieves commits, and
 a question about *where* something lives retrieves code. Evidence is quoted into the
@@ -211,8 +217,10 @@ Point `KNOWLEDGE_SOURCE_QSSM` at a local checkout and run `npm run knowledge:bui
 
 Git sources read the selected commit, including files up to two MiB such as `menu.c`;
 dirty and untracked files are not indexed. Each wiki record is checked against its recorded
-engine revision. Reference records require an unchanged defining file; reviewed FAQ answers
-require every cited engine file to be unchanged. Changed, malformed, or unreviewed records
+engine revision. A reference record is used while its defining file is unchanged, or while its
+single definition line, including a literal default, is identical in the current file; moved
+records cite the current line and tell the model to prefer current source. Defaults that depend
+on macros or platforms, and reviewed FAQ answers, still require every relevant file to be unchanged. Changed, malformed, or unreviewed records
 are excluded, and source code remains authoritative when notes disagree. The same selected
 evidence reaches the draft and review. A local identifier check flags unfamiliar console-like
 tokens in the draft for verification without rejecting valid internal code symbols or adding

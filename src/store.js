@@ -71,10 +71,6 @@ export class FileStore {
     return guild.knowledgePacks;
   }
 
-  getKnowledgePacks(guildId) {
-    return this.data.guilds[guildId]?.knowledgePacks || [];
-  }
-
   async setOpenRouterKey(guildId, apiKey) {
     const guild = this.requireGuild(guildId);
     guild.openRouterKey = encryptSecret(apiKey, this.secret);

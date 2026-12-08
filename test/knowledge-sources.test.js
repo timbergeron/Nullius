@@ -93,3 +93,12 @@ test("git sources exclude committed symlinks even when their targets are readabl
   const result = await collect();
   assert.deepEqual(result.documents.map((doc) => doc.locator), ["target.txt"]);
 });
+
+test("recognises headings in committed files with Windows line endings", async (t) => {
+  const { root, commit, collect } = await repository(t);
+  const body = "Section text. ".repeat(10);
+  await writeFile(path.join(root, "guide.md"), `# One\r\n${body}\r\n\r\n# Two\r\n${body}\r\n`);
+  await commit();
+  const result = await collect({ extractor: "auto" });
+  assert.deepEqual(result.documents[0].chunks.map((chunk) => [chunk.heading, chunk.startLine]), [["One", 1], ["Two", 4]]);
+});

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildPackIndex, indexPathFor } from "../src/knowledge/build.js";
@@ -9,12 +10,12 @@ import {
   readPackFile,
   sourceMountEnvName,
 } from "../src/knowledge/manifest.js";
+import { knowledgeDirectories } from "../src/knowledge/manager.js";
 import { citationLabel } from "../src/knowledge/prompt.js";
 import { PackIndex } from "../src/knowledge/retriever.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const packsDirectory = path.join(root, "knowledge-packs");
-const indexDirectory = path.join(root, "data", "knowledge");
+const { packsDirectory, indexDirectory } = knowledgeDirectories(root);
 
 async function manifestsFor(packId) {
   const directories = await listPackDirectories(packsDirectory);
@@ -45,7 +46,7 @@ async function commandList() {
       status = `built ${index.meta.built_at?.slice(0, 10) || "?"} (${index.meta.fingerprint})`;
       index.close();
     } catch (error) {
-      status = error.code === "ENOENT" ? "not built" : `unusable: ${error.message}`;
+      if (existsSync(indexPath)) status = `unusable: ${error.message}`;
     }
     console.log(`${manifest.id}  ${manifest.name} ${manifest.version}  [${status}]`);
     console.log(`  ${manifest.description}`);
@@ -145,8 +146,8 @@ async function commandTest(packId) {
       console.log(`${manifest.id}: ${formatCount(questions.length, "question")}`);
       for (const item of questions) {
         total += 1;
-        const activated = index.activatesFor(item.question);
-        const results = activated ? index.retrieve(item.question) : [];
+        const activated = index.activatesFor([item.question, item.context].filter(Boolean).join("\n"));
+        const results = activated ? index.retrieveInContext(item.question, item.context) : [];
         const expectations = Array.isArray(item.expect) ? item.expect : [item.expect];
         const expected = expectations.every(
           (expectation) => matchesExpectation(results, expectation),
@@ -158,7 +159,7 @@ async function commandTest(packId) {
         const passed = activated && expected && clean;
         if (!passed) failures += 1;
         console.log(
-          `  ${passed ? "pass" : "FAIL"}  ${item.question}` +
+          `  ${passed ? "pass" : "FAIL"}  ${item.context ? "[in chat] " : ""}${item.question}` +
           (passed ? "" : `\n        activated=${activated} top=${
             results.slice(0, 3).map((result) => result.locator).join(", ") || "nothing"
           }`),

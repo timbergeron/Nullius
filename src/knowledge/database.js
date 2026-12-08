@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS chunks_document ON chunks(document_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search
-  USING fts5(heading, body, symbols, content='chunks', content_rowid='id');
+  USING fts5(heading, body, symbols, content='chunks', content_rowid='id', tokenize='porter unicode61');
 
 CREATE TABLE IF NOT EXISTS symbols (
   name TEXT NOT NULL,
@@ -86,5 +86,3 @@ export async function openDatabase(filePath, { create = false } = {}) {
   if (create) database.exec(SCHEMA);
   return database;
 }
-
-export { SCHEMA };

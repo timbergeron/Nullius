@@ -115,7 +115,6 @@ function renderKnowledgePacks(packs) {
     input.dataset.packId = pack.id;
     input.dataset.ready = String(pack.ready);
     const text = document.createElement("span");
-    text.innerHTML = "";
     const name = document.createElement("strong");
     name.textContent = pack.name;
     const detail = document.createElement("small");
@@ -286,12 +285,11 @@ function renderReady(data) {
     trialState.hidden = true;
     openRouterState.hidden = true;
   }
-  if (!data.openRouterConnected) {
-    connectOpenRouter.hidden = false;
-    connectOpenRouter.textContent = data.trialEnabled && data.trialRemaining > 0
-      ? "Connect your OpenRouter"
-      : "Connect OpenRouter";
-  }
+  // A revoked or unfunded key is repaired here, so connected servers keep the link.
+  connectOpenRouter.hidden = false;
+  if (data.openRouterConnected) connectOpenRouter.textContent = "Reconnect OpenRouter";
+  else if (data.trialEnabled && data.trialRemaining > 0) connectOpenRouter.textContent = "Connect your OpenRouter";
+  else connectOpenRouter.textContent = "Connect OpenRouter";
   renderKnowledgePacks(data.knowledgePacks);
   consumeQueryMessage(document.querySelector("#ready-status"), data.guild.name);
 }

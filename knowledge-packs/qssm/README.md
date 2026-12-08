@@ -27,7 +27,9 @@ npm run knowledge:build -- qssm
 ```
 
 The index is written to `data/knowledge/qssm.sqlite`, which is generated data and
-stays out of Git. Rebuild it whenever the checkout moves or the sheet changes.
+stays out of Git. The pack indexes the fetched `origin/qsrebase` commit, not the branch that
+happens to be checked out, so work in progress in the checkout is neither indexed nor disturbed.
+Run `git -C "$KNOWLEDGE_SOURCE_QSSM" fetch origin` and rebuild whenever QSS-M or the sheet changes.
 A source-only rebuild is detected by the running bot on its next lookup. Restart Nullius
 after changing the manifest itself.
 
@@ -36,8 +38,8 @@ review, set the operator-controlled override. The premium model replaces that fi
 while the server's daily quota is available. Restart Nullius after changing these values:
 
 ```bash
-QSSM_OPENROUTER_MODEL=openai/gpt-5.6-luna-pro
-QSSM_PREMIUM_OPENROUTER_MODEL=openai/gpt-6-astra
+QSSM_OPENROUTER_MODEL=openai/gpt-6.1-sol
+QSSM_PREMIUM_OPENROUTER_MODEL=anthropic/claude-opus-5.5
 QSSM_PREMIUM_DAILY_LIMIT=1
 ```
 
@@ -73,7 +75,7 @@ npm run knowledge:test -- qssm
 npm run knowledge:query -- qssm "what does r_skywind do?"
 ```
 
-Record `git -C ../QSS-M rev-parse HEAD` if another operator must reproduce the same source
+Record `git -C ../QSS-M rev-parse origin/qsrebase` if another operator must reproduce the same source
 snapshot. The commands-and-variables sheet is intentionally live; export it into this pack
 and use a local `path` instead of `url` if the catalog must also be byte-for-byte pinned.
 

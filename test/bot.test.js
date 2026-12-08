@@ -30,7 +30,13 @@ test("closes and reopens fenced code across Discord messages", () => {
   assert.match(parts.at(-1), /Done\.$/);
 });
 
-async function invokeBot(t, { content, attachments = new Map(), recent = [], knowledge = null, premiumUsed = 0, fetchImpl }) {
+test("never splits an emoji between two messages", () => {
+  const parts = splitDiscordMessage(`a${"😀".repeat(400)}`, 200);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((part) => part.isWellFormed()));
+});
+
+async function invokeBot(t, { content, attachments = new Map(), recent = [], knowledge = null, premiumUsed = 0, fetchImpl, onReply = () => {} }) {
   const config = loadConfig({
     APP_SECRET: "a".repeat(32), DISCORD_CLIENT_ID: "client",
     DISCORD_CLIENT_SECRET: "secret", DISCORD_BOT_TOKEN: "token",
@@ -40,13 +46,14 @@ async function invokeBot(t, { content, attachments = new Map(), recent = [], kno
   globalThis.fetch = fetchImpl;
   t.after(() => { globalThis.fetch = originalFetch; });
   const costs = [];
+  const errors = [];
   let premiumUses = 0;
   let reply;
   let finish;
   const finished = new Promise((resolve) => { finish = resolve; });
   const logger = {
     info(message) { if (message === "Discord request finished") finish(); },
-    warn() {}, error() {},
+    warn() {}, error(...details) { errors.push(details); },
   };
   const bot = createBot({
     config, knowledge, logger,
@@ -67,14 +74,14 @@ async function invokeBot(t, { content, attachments = new Map(), recent = [], kno
     author: { id: "user", username: "Maya", bot: false }, guildId: "guild", channelId: "channel",
     mentions: { users: new Map([["999", bot.user]]) },
     channel: { async sendTyping() {}, messages: { async fetch() { return new Map(recent.map((item) => [item.id, item])); } } },
-    async reply(options) { reply = options; },
+    async reply(options) { onReply(options); reply = options; },
   };
   await bot.listeners("messageCreate")[0](message);
   await Promise.race([finished, new Promise((_, reject) => {
     const timer = setTimeout(() => reject(new Error("bot did not finish")), 2000);
     t.after(() => clearTimeout(timer));
   })]);
-  return { reply, costs, premiumUses };
+  return { bot, errors, reply, costs, premiumUses };
 }
 
 function providerResponse(text = "The screenshot shows a red square.") {
@@ -250,4 +257,46 @@ test("QSS-M image review gets supplementary definitions without changing models,
   assert.equal(result.premiumUses, 1);
   assert.deepEqual(result.costs, [0.002]);
   assert.match(result.reply.content, /Windows: 5/);
+});
+
+test("counts billed but unusable completions toward the monthly limit", async (t) => {
+  const result = await invokeBot(t, {
+    content: "<@999> hello",
+    fetchImpl: async () => providerResponse(""),
+  });
+  assert.match(result.reply.content, /temporary problem/);
+  assert.deepEqual(result.costs, [0.002]);
+});
+
+test("a rejected Discord reply is billed once and keeps the answer out of the logs", async (t) => {
+  let attempts = 0;
+  const result = await invokeBot(t, {
+    content: "<@999> hello",
+    fetchImpl: async () => providerResponse("Private answer text."),
+    onReply(options) {
+      attempts += 1;
+      if (attempts > 1) return;
+      throw Object.assign(new Error("Missing Permissions"), { code: 50013, requestBody: { json: options } });
+    },
+  });
+  assert.deepEqual(result.costs, [0.001]);
+  assert.equal(result.errors[0][1].error.code, 50013);
+  assert.doesNotMatch(JSON.stringify(result.errors), /Private answer text/);
+  assert.doesNotThrow(() => result.bot.emit("error", new Error("gateway trouble")));
+});
+
+test("sends evidence citations as source links and keeps chat separate from the question", async (t) => {
+  let query;
+  const result = await invokeBot(t, {
+    content: "<@999> where does QSS-M draw the scene",
+    recent: [{ id: "500", createdTimestamp: 500_000, content: "rounds tonight?", author: { username: "Lee" }, attachments: new Map() }],
+    knowledge: { async retrieve(options) {
+      query = options;
+      return { packs: [{ id: "qssm" }], results: [{ packId: "qssm", kind: "source", locator: "Quake/gl_rmain.c", body: "R_RenderScene", startLine: 10, endLine: 20, url: "https://example.com/gl_rmain.c#L10" }] };
+    } },
+    fetchImpl: async () => providerResponse("In R_RenderScene [qssm:1]."),
+  });
+  assert.equal(query.question, "where does QSS-M draw the scene");
+  assert.equal(query.context, "rounds tonight?");
+  assert.equal(result.reply.content, "In R_RenderScene [gl_rmain.c:10](<https://example.com/gl_rmain.c#L10>).");
 });

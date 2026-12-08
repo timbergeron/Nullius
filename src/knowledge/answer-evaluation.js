@@ -1,25 +1,7 @@
+import { matchesLabel, referenceIds } from "./citations.js";
 import { citationLabel } from "./prompt.js";
 import { buildLlmMessages } from "../context.js";
 import { completeAnswer } from "../answer.js";
-
-function referenceIds(knowledge, prefix = "") {
-  return (knowledge?.packs || []).flatMap((pack) => (knowledge.results || [])
-    .filter((result) => result.packId === pack.id)
-    .map((result, index) => ({ id: `${pack.id}:${prefix}${index + 1}`, result })));
-}
-
-function matchesLabel(label, result) {
-  if (label === citationLabel(result)) return true;
-  const escaped = result.locator.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`^${escaped}:([0-9]+)(?:-([0-9]+))?(.*)$`).exec(label);
-  if (!match) return false;
-  const start = Number(match[1]);
-  const end = Number(match[2] || match[1]);
-  if (start < result.startLine || end > result.endLine || end < start) return false;
-  const metadata = [result.kind, result.revision].filter(Boolean).join(", ");
-  const heading = result.heading && !result.locator.includes(result.heading) ? ` — ${result.heading}` : "";
-  return new Set(["", heading, metadata ? ` (${metadata})` : "", metadata ? `${heading} (${metadata})` : heading]).has(match[3]);
-}
 
 // This checks explicit case assertions and citation provenance, not whether every
 // natural-language claim is entailed by its source. Live cases still need review.
