@@ -116,7 +116,7 @@
     },
     {
       "question": "How is external music organised on disk for Quakespasm?",
-      "expect": { "locator": "Quakespasm-Music.txt" }
+      "expect": { "locator": "Quake/bgmusic.c", "maxRank": 8 }
     },
     {
       "question": "What does ui_live_preview do?",
@@ -145,7 +145,7 @@
     },
     {
       "question": "How does QSS-M download missing maps?",
-      "expect": { "locator": "Quake/cl_main.c" }
+      "expect": { "locator": "Quake/cl_main.c", "maxRank": 8 }
     },
     {
       "question": "QSS-M: how do I change my field of view?",
@@ -169,6 +169,42 @@
         "locator": "Quake/menu.c",
         "maxRank": 3
       }
+    },
+    {
+      "question": "How do I turn off texture smoothing in QSS-M?",
+      "expect": { "symbol": "gl_texturemode", "maxRank": 12 }
+    },
+    {
+      "question": "qssm how do I uncap my fps",
+      "expect": { "symbol": "host_maxfps", "maxRank": 5 }
+    },
+    {
+      "question": "qssm how can I make water transparent",
+      "expect": { "symbol": "r_wateralpha", "maxRank": 5 }
+    },
+    {
+      "question": "what limits players on a qssm server",
+      "expect": { "symbol": "maxplayers", "maxRank": 12 }
+    },
+    {
+      "question": "QSS-M my mouse feels floaty, how do I change sensitivity?",
+      "context": "anyone up for a few rounds on dm6 tonight? server was packed yesterday\nlol that rocket jump was insane, post the video\nmy new monitor arrived, colours look great but the stand is wobbly",
+      "expect": { "symbol": "sensitivity", "maxRank": 5 }
+    },
+    {
+      "question": "qssm how do I change crosshair size",
+      "context": "anyone up for a few rounds on dm6 tonight? server was packed yesterday\nlol that rocket jump was insane, post the video\nmy new monitor arrived, colours look great but the stand is wobbly",
+      "expect": { "symbol": "crosshair", "maxRank": 5 }
+    },
+    {
+      "question": "What does r_skywind do?",
+      "context": "anyone up for a few rounds on dm6 tonight? server was packed yesterday\nlol that rocket jump was insane, post the video\nmy new monitor arrived, colours look great but the stand is wobbly",
+      "expect": { "symbol": "r_skywind", "maxRank": 3 }
+    },
+    {
+      "question": "Which QSS-M cvar controls chase camera distance?",
+      "context": "anyone up for a few rounds on dm6 tonight? server was packed yesterday\nlol that rocket jump was insane, post the video\nmy new monitor arrived, colours look great but the stand is wobbly",
+      "expect": { "symbol": "chase_back", "maxRank": 3 }
     }
   ],
   "offTopic": [

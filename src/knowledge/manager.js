@@ -139,8 +139,11 @@ export class KnowledgeManager {
     return entry;
   }
 
-  async retrieve({ packIds, question }) {
-    if (!this.enabled || !question?.trim()) return null;
+  // `context` is nearby chat. It can activate a pack and explain "what does this do?",
+  // but it must not outvote the words of a question that stands on its own.
+  async retrieve({ packIds, question = "", context = "" }) {
+    const combined = [question, context].filter((text) => text?.trim()).join("\n");
+    if (!this.enabled || !combined) return null;
     const entries = this.selected(packIds);
     if (!entries.length) return null;
 
@@ -150,8 +153,8 @@ export class KnowledgeManager {
       const { manifest, index } = entry;
       if (!index) continue;
       try {
-        if (!index.activatesFor(question)) continue;
-        found.push(...index.retrieve(question));
+        if (!index.activatesFor(combined)) continue;
+        found.push(...index.retrieveInContext(question, context));
       } catch (error) {
         this.logger.warn?.(`Knowledge lookup failed for ${manifest.id}: ${error.message}`);
       }
@@ -240,9 +243,10 @@ export class KnowledgeManager {
   }
 }
 
-export function defaultDirectories(root) {
+// Operator scripts must build and test the same index the running bot reads.
+export function knowledgeDirectories(root, env = process.env) {
   return {
-    packsDirectory: path.join(root, "knowledge-packs"),
-    indexDirectory: path.join(root, "data", "knowledge"),
+    packsDirectory: path.resolve(root, env.KNOWLEDGE_PACKS_DIR?.trim() || "knowledge-packs"),
+    indexDirectory: path.resolve(root, env.KNOWLEDGE_INDEX_DIR?.trim() || "data/knowledge"),
   };
 }

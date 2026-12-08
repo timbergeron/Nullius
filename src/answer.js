@@ -85,6 +85,7 @@ export async function completeAnswer({
       ...reviewed,
       cost: (Number(draft.cost) || 0) + (Number(reviewed.cost) || 0),
       reviewed: true,
+      reviewEvidence: evidence,
     };
   } catch (error) {
     logger.warn?.("Adversarial answer review failed; using the first-pass answer", {

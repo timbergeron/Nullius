@@ -66,7 +66,3 @@ export function compileGlobs(patterns) {
     .map((pattern) => new RegExp(`^${toRegExpSource(pattern)}$`));
   return (candidate) => expressions.some((expression) => expression.test(candidate));
 }
-
-export function matchesGlob(candidate, pattern) {
-  return compileGlobs([pattern])(candidate);
-}

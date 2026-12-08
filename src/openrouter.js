@@ -98,6 +98,8 @@ export class OpenRouterClient {
           error: error?.message || String(error),
           status: Number(error?.status) || undefined,
         });
+        // An earlier truncated attempt was still billed, even though this one failed.
+        if (totalCost && error instanceof Error) error.cost = (Number(error.cost) || 0) + totalCost;
         throw error;
       }
       totalCost += Number(body?.usage?.cost) || 0;

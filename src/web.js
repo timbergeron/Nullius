@@ -115,7 +115,6 @@ function publicGuildConfig(guildConfig, config) {
 export function createWebApp({ config, store, client, openRouter, knowledge = null, logger = console }) {
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "8kb" }));
   app.use((req, res, next) => {
     res.set({
       "Content-Security-Policy": "default-src 'self'; connect-src 'self'; img-src 'self' data: https://cdn.discordapp.com; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -136,6 +135,7 @@ export function createWebApp({ config, store, client, openRouter, knowledge = nu
     }
     next();
   });
+  app.use(express.json({ limit: "8kb" }));
 
   app.get("/healthz", (_req, res) => {
     const discord = client.isReady();
@@ -195,8 +195,10 @@ export function createWebApp({ config, store, client, openRouter, knowledge = nu
       const user = await discordApi("/users/@me", {
         headers: { Authorization: `Bearer ${token.access_token}` },
       });
-      const guildId = String(req.query.guild_id || token.guild?.id || "");
-      if (!guildId) return redirectWithError(res, config, "missing-server");
+      // Discord also puts guild_id in the callback URL, but the browser controls that value.
+      // Only the token response proves which server this person was allowed to add the bot to.
+      const guildId = String(token.guild?.id || "");
+      if (!guildId) return redirectWithError(res, config, "missing-server", [DISCORD_STATE_COOKIE]);
       await fetchGuild(client, guildId);
       await store.ensureGuild({
         guildId,
@@ -383,6 +385,12 @@ export function createWebApp({ config, store, client, openRouter, knowledge = nu
   app.use((_req, res) => {
     res.set("Cache-Control", "no-store");
     res.status(404).type("html").send(notFoundPage);
+  });
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status >= 400 && error.status < 500 ? error.status : 500;
+    if (status === 500) logger.error("Web request failed", error);
+    return res.status(status).json({ error: status === 500 ? "server-error" : "invalid-request" });
   });
   return app;
 }

@@ -13,7 +13,22 @@ function pushChunk(chunks, chunk) {
     }
   }
   if (!body) return;
-  chunks.push({ ...chunk, body, symbols: chunk.symbols || [] });
+  // Trimming leading blank lines moves the first cited line down with them.
+  const leading = chunk.body.slice(0, chunk.body.length - chunk.body.trimStart().length);
+  const startLine = chunk.startLine + leading.split("\n").length - 1;
+  chunks.push({ ...chunk, body, startLine, symbols: chunk.symbols || [] });
+}
+
+// A registration inside a long function belongs to the piece that contains it, or an exact
+// lookup returns the top of the function instead of the line that defines the setting.
+function placeSymbols(parts, symbols) {
+  const placed = parts.map((part) => ({ ...part, symbols: [] }));
+  for (const symbol of symbols) {
+    const registered = ["cvar", "command"].includes(symbol.kind);
+    const target = registered && placed.find((part) => part.body.includes(`"${symbol.name}"`));
+    (target || placed[0]).symbols.push(symbol);
+  }
+  return placed;
 }
 
 function splitOversized(chunk) {
@@ -31,7 +46,6 @@ function splitOversized(chunk) {
         body: buffer.join("\n"),
         startLine,
         endLine: cursor - 1,
-        symbols: parts.length ? [] : chunk.symbols,
       });
       buffer = [];
       length = 0;
@@ -47,10 +61,9 @@ function splitOversized(chunk) {
       body: buffer.join("\n"),
       startLine,
       endLine: chunk.endLine,
-      symbols: parts.length ? [] : chunk.symbols,
     });
   }
-  return parts;
+  return placeSymbols(parts, chunk.symbols);
 }
 
 const CVAR_DECLARATION = /^\s*(?:static\s+)?cvar_t\s+([A-Za-z_][\w]*)\s*=\s*\{\s*"([^"]+)"\s*(?:,\s*"([^"]*)")?/;
@@ -255,14 +268,18 @@ export function htmlToMarkdown(html) {
 }
 
 export function chunkHtmlDocument(text) {
-  return chunkMarkdown(htmlToMarkdown(text));
+  // Lines of the converted text do not exist in the HTML file, so do not cite them.
+  return chunkMarkdown(htmlToMarkdown(text))
+    .map((chunk) => ({ ...chunk, startLine: null, endLine: null }));
 }
 
 export function chunkPlainText(text) {
-  const blocks = text.split(/\n{2,}/);
+  // Odd entries are the blank-line separators, kept so line numbers stay exact.
+  const blocks = text.split(/(\n{2,})/);
   const chunks = [];
   let line = 1;
-  for (const block of blocks) {
+  for (let index = 0; index < blocks.length; index += 2) {
+    const block = blocks[index];
     const height = block.split("\n").length;
     pushChunk(chunks, {
       heading: "",
@@ -271,7 +288,7 @@ export function chunkPlainText(text) {
       endLine: line + height - 1,
       symbols: [],
     });
-    line += height + 1;
+    line += height - 1 + (blocks[index + 1]?.length || 0);
   }
   return chunks.flatMap(splitOversized);
 }

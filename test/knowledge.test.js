@@ -5,9 +5,15 @@ import path from "node:path";
 import test from "node:test";
 import { buildPackIndex } from "../src/knowledge/build.js";
 import { csvToRecords } from "../src/knowledge/csv.js";
-import { chunkCSource, chunkMarkdown, htmlToMarkdown } from "../src/knowledge/extractors.js";
+import {
+  chunkCSource,
+  chunkHtmlDocument,
+  chunkMarkdown,
+  chunkPlainText,
+  htmlToMarkdown,
+} from "../src/knowledge/extractors.js";
 import { compileGlobs } from "../src/knowledge/glob.js";
-import { KnowledgeManager } from "../src/knowledge/manager.js";
+import { KnowledgeManager, knowledgeDirectories } from "../src/knowledge/manager.js";
 import {
   ManifestError,
   normalizeManifest,
@@ -220,6 +226,29 @@ test("keeps line citations contiguous when oversized chunks split", () => {
   }
 });
 
+test("cites exact lines after repeated blank lines and trimmed leading blanks", () => {
+  const long = "x".repeat(100);
+  assert.deepEqual(
+    chunkPlainText(`${long}\n\n\n\n${long}\n${long}\n\n${long}`).map((c) => [c.startLine, c.endLine]),
+    [[1, 1], [5, 6], [8, 8]],
+  );
+  assert.equal(chunkMarkdown(`\n\n${long}`)[0].startLine, 3);
+});
+
+test("does not cite line numbers that only exist in converted HTML", () => {
+  const [chunk] = chunkHtmlDocument(`<h1>Build</h1><p>${"Run make. ".repeat(20)}</p>`);
+  assert.equal(chunk.heading, "Build");
+  assert.equal(chunk.startLine, null);
+  assert.equal(chunk.endLine, null);
+});
+
+test("operator scripts honour the configured knowledge directories", () => {
+  assert.deepEqual(knowledgeDirectories("/app", {}), {
+    packsDirectory: path.resolve("/app/knowledge-packs"), indexDirectory: path.resolve("/app/data/knowledge"),
+  });
+  assert.equal(knowledgeDirectories("/app", { KNOWLEDGE_INDEX_DIR: "/srv/index" }).indexDirectory, path.resolve("/srv/index"));
+});
+
 test("folds a heading with almost no body into the section above it", () => {
   const chunks = chunkMarkdown("# One\nalpha\n\n# Two\nbeta");
   assert.equal(chunks.length, 1);
@@ -334,7 +363,7 @@ test("renders evidence as quoted reference material with citations", () => {
     }],
   });
   assert.match(block, /<knowledge_pack_data>/);
-  assert.match(block, /"id": "sample:1"/);
+  assert.match(block, /"id":"sample:1"/);
   assert.match(block, /gl_example\.c:10-20 — Example_Draw \(source, main@abc1234\)/);
   const rules = renderKnowledgeSystemRules({
     packs: [{
@@ -444,7 +473,7 @@ test("applies one result and character budget across all selected packs", async 
     indexSize: 0,
     index: {
       activatesFor: () => true,
-      retrieve: () => [{
+      retrieveInContext: () => [{
         packId: id,
         score,
         body: "x".repeat(300),
@@ -551,4 +580,32 @@ test("review evidence accepts prose names followed by sentence punctuation but e
   t.after(() => manager.close());
   assert.ok((await manager.reviewEvidence({ packIds: ["qssm"], draft: "The setting is r_examplewind." }))?.results.length);
   assert.equal(await manager.reviewEvidence({ packIds: ["qssm"], draft: "Read r_examplewind.cfg and Quake/r_examplewind." }), null);
+});
+
+test("indexes a registration with the piece of a long function that contains it", () => {
+  const filler = Array.from({ length: 80 }, (_, index) => `\tDoSomething (${index}, "${"x".repeat(50)}");`).join("\n");
+  const chunks = chunkCSource(`void Big_Init (void)\n{\n${filler}\n\tCmd_AddCommand ("late_command", Late_f);\n}\n`);
+  assert.ok(chunks.length > 1);
+  const owner = chunks.find((chunk) => chunk.symbols.some((symbol) => symbol.name === "late_command"));
+  assert.match(owner.body, /"late_command"/);
+  assert.ok(chunks[0].symbols.some((symbol) => symbol.name === "Big_Init"));
+});
+
+test("chat fills in a vague question without outvoting a complete one", async (t) => {
+  const prose = (name, text) => `void ${name} (void)\n{\n\t// ${text}\n\tDoTheWorkForThisParticularFeature (${name}_state);\n}\n`;
+  const { root, manifest, indexDirectory } = await buildSamplePack({
+    source: `${C_SOURCE}\n${prose("Water_Tint", "adjust texture smoothing on liquid surfaces")}\n${prose("Party_Server", "rocket server monitor tonight rounds packed video")}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const index = await PackIndex.open(manifest, path.join(indexDirectory, "sample.sqlite"));
+  t.after(() => index.close());
+  const chatter = "server was packed tonight, few more rounds? post the rocket video";
+  const complete = index.retrieveInContext("how do I smooth textures on liquids", chatter);
+  assert.match(complete[0].body, /liquid surfaces/, "stemming matches smooth/smoothing and textures/texture");
+  assert.ok(complete.every((result) => !result.body.includes("Party_Server")));
+  const vague = index.retrieveInContext("what does this do?", "I found r_examplewind in my config");
+  assert.match(vague[0].body, /r_examplewind/);
+  const named = index.retrieveInContext("how do I smooth textures on liquids", `${chatter} r_examplewind`);
+  assert.match(named[0].body, /liquid surfaces/);
+  assert.ok(named.some((result) => result.body.includes("r_examplewind")));
 });

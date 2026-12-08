@@ -63,7 +63,6 @@ export async function collectConversationContext(message, {
   maxReplyMessages = 12,
   logger = console,
 } = {}) {
-  const replyChain = await collectReplyChain(message, maxReplyMessages);
   let recent = [];
 
   if (recentMessages > 0 && message.channel?.messages?.fetch) {
@@ -81,6 +80,8 @@ export async function collectConversationContext(message, {
     }
   }
 
+  // The recent window fills discord.js's message cache, so replies inside it need no extra fetch.
+  const replyChain = await collectReplyChain(message, maxReplyMessages);
   const byId = new Map();
   for (const item of [...recent, ...replyChain]) {
     if (item?.id && item.id !== message.id) byId.set(item.id, item);
@@ -95,7 +96,7 @@ function fitToBudget(items, maxCharacters) {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (item.text.length > remaining && kept.length) continue;
-    const text = item.text.slice(Math.max(0, item.text.length - remaining));
+    const text = item.text.slice(Math.max(0, item.text.length - remaining)).toWellFormed();
     kept.unshift({ ...item, text });
     remaining -= text.length;
     if (remaining <= 0) break;
