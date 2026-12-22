@@ -12,6 +12,8 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_RECORDS = 2000;
 const MAX_CHUNK = 4000;
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+const NEARBY_LINES = 15;
+const MAX_TREE_BYTES = 32 * 1024 * 1024;
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -76,8 +78,12 @@ function citation(value, repo, snapshot) {
   const line = Number(match[3]);
   const endLine = match[4] ? Number(match[4]) : line;
   if (endLine < line) return null;
+  return { file, line, endLine, url: sourceUrl(repo, snapshot, file, line, endLine) };
+}
+
+function sourceUrl(repo, revision, file, line, endLine = line) {
   const encoded = file.split("/").map(encodeURIComponent).join("/");
-  return { file, line, endLine, url: `${repo}/blob/${snapshot}/${encoded}#L${line}${match[4] ? `-L${endLine}` : ""}` };
+  return `${repo}/blob/${revision}/${encoded}#L${line}${endLine > line ? `-L${endLine}` : ""}`;
 }
 
 async function committedRevision(root, supplied, fallback) {
@@ -93,26 +99,27 @@ async function committedRevision(root, supplied, fallback) {
 }
 
 function compareRevisions(root, snapshot, current) {
-  const cache = new Map();
   const texts = new Map();
-  async function blob(revision, file) {
-    const raw = await git(root, ["ls-tree", "-z", revision, "--", file]);
-    const records = raw.split("\0").filter(Boolean);
-    if (records.length !== 1) return "";
-    const match = /^(100644|100755) blob ([a-f0-9]{40})\t(.+)$/.exec(records[0]);
-    return match && match[3] === file ? match[2] : "";
-  }
-  function blobs(file) {
-    if (!safePath(file)) return Promise.resolve(["", ""]);
-    if (!cache.has(file)) {
-      cache.set(file, Promise.all([blob(snapshot, file), blob(current, file)]).catch(() => ["", ""]));
+  const names = new Map();
+  // One listing per revision; asking git about each file separately dominated the build.
+  async function tree(revision) {
+    const files = new Map();
+    for (const record of (await git(root, ["ls-tree", "-r", "-z", "--full-tree", revision], MAX_TREE_BYTES)).split("\0")) {
+      const match = /^(?:100644|100755) blob ([a-f0-9]{40})\t(.+)$/s.exec(record);
+      if (match) files.set(match[2], match[1]);
     }
-    return cache.get(file);
+    return files;
+  }
+  const trees = Promise.all([tree(snapshot), tree(current)]);
+  trees.catch(() => {});
+  async function blobs(file) {
+    if (!safePath(file)) return ["", ""];
+    return (await trees).map((files) => files.get(file) || "");
   }
   function lines(hash) {
     if (!texts.has(hash)) {
       texts.set(hash, git(root, ["cat-file", "blob", hash], MAX_SOURCE_BYTES)
-        .then((value) => value.split(/\r?\n/).map((line) => line.trim())).catch(() => []));
+        .then((value) => value.split(/\r?\n/).map((line) => line.trimEnd())).catch(() => []));
     }
     return texts.get(hash);
   }
@@ -120,35 +127,136 @@ function compareRevisions(root, snapshot, current) {
     const [oldBlob, newBlob] = await blobs(file);
     return Boolean(oldBlob && oldBlob === newBlob);
   }
+  // Hundreds of records share a few very long files, so each file is scanned for names once.
+  function quotedNames(source) {
+    if (!names.has(source)) {
+      const found = new Map();
+      source.forEach((line, index) => {
+        for (const name of new Set(Array.from(line.matchAll(/"([+-]?\w+)"/g), (match) => match[1]))) {
+          if (!found.has(name)) found.set(name, []);
+          found.get(name).push(index);
+        }
+      });
+      names.set(source, found);
+    }
+    return names.get(source);
+  }
+  async function versions(file) {
+    const [oldBlob, newBlob] = await blobs(file);
+    return oldBlob && newBlob ? Promise.all([lines(oldBlob), lines(newBlob)]) : null;
+  }
   // Busy engine files change constantly, usually nowhere near the setting a record describes.
   // Returns the current line of a definition that is still identical and unambiguous, or 0.
   async function currentLine(entry) {
-    const [oldBlob, newBlob] = await blobs(entry.file);
-    if (!oldBlob || !newBlob) return 0;
-    const [before, after] = await Promise.all([lines(oldBlob), lines(newBlob)]);
+    const pair = await versions(entry.file);
+    if (!pair) return 0;
+    const [before, after] = pair;
     const definition = before[entry.line - 1] || "";
-    if (!literalDefinition(entry, definition)) return 0;
-    // Another definition of the same name could supply a different platform default.
-    const defines = (line) => definitionOf(entry, line);
-    if (before.filter(defines).length !== 1 || after.filter(defines).length !== 1) return 0;
-    return after.indexOf(definition) + 1;
+    if (!definitionOf(entry, definition)) return 0;
+    const definitions = (source) => (quotedNames(source).get(entry.name) || [])
+      .filter((index) => definitionOf(entry, source[index]));
+    const [old, now] = [definitions(before), definitions(after)];
+    const text = (source, indexes) => indexes.map((index) => source[index].trim()).join("\n");
+    if (text(before, old) !== text(after, now)) return 0;
+    if (entry.kind === "cvar") {
+      // Another definition of the same name could supply a different platform default.
+      if (old.length !== 1) return 0;
+      if (!literalDefault(entry, definition) && !samePlatformDefault(entry, definition, before, after)) return 0;
+    }
+    return now[old.indexOf(entry.line - 1)] + 1;
   }
-  return { unchanged, currentLine };
+  // The same allowance for an FAQ citation: the code around the cited lines must be identical
+  // and appear exactly once in current source. Returns its current first line, or 0.
+  async function currentCitation({ file, line, endLine }) {
+    const pair = await versions(file);
+    if (!pair) return 0;
+    const [before, after] = pair;
+    if (endLine > before.length) return 0;
+    const { start, end } = surroundingCode(before, line - 1, endLine - 1);
+    const code = before.slice(start, end + 1);
+    if (!code.some((item) => /\w/.test(item))) return 0;
+    let found = -1;
+    for (let index = after.indexOf(code[0]); index >= 0; index = after.indexOf(code[0], index + 1)) {
+      if (!code.every((item, offset) => after[index + offset] === item)) continue;
+      if (found >= 0) return 0;
+      found = index;
+    }
+    return found < 0 ? 0 : found + (line - 1 - start) + 1;
+  }
+  return { unchanged, currentLine, currentCitation };
+}
+
+/**
+ * The function holding the cited lines, limited to the code nearest them because some engine
+ * functions run to hundreds of lines. A heading comment or signature counts as part of its
+ * function; a declaration outside any function stands alone.
+ */
+function surroundingCode(lines, first, last) {
+  let open = -1;
+  for (let index = first; index >= 0; index -= 1) {
+    if (index < first && lines[index].startsWith("}")) break;
+    if (lines[index].startsWith("{")) { open = index; break; }
+  }
+  if (open < 0 && !lines[first].includes(";")) {
+    for (let index = first + 1; index <= first + NEARBY_LINES && index < lines.length; index += 1) {
+      if (lines[index].startsWith("{")) { open = index; break; }
+      if (/;$|^[}#]/.test(lines[index])) break;
+    }
+  }
+  if (open < 0) return { start: first, end: last };
+  let start = open;
+  while (start > 0 && lines[start - 1] && !/^[}#]|;$|\*\/$/.test(lines[start - 1])) start -= 1;
+  let end = open;
+  while (end < lines.length - 1 && !lines[end].startsWith("}")) end += 1;
+  return {
+    start: Math.max(Math.min(start, first), first - NEARBY_LINES),
+    end: Math.min(Math.max(end, last), last + NEARBY_LINES),
+  };
 }
 
 function definitionOf({ kind, name }, line) {
   if (!line.includes(`"${name}"`)) return false;
-  if (kind === "cvar") return /\bcvar_t\b[^=]*=\s*\{/.test(line);
+  if (kind === "cvar") {
+    // Either a declaration or one row of a cvar_t array.
+    return /\bcvar_t\b[^=]*=\s*\{/.test(line) || line.trim().startsWith(`{"${name}",`);
+  }
   return kind === "command" ? /\bCmd_AddCommand\w*\s*\(/.test(line) : /\bCOM_CheckParm\w*\s*\(/.test(line);
 }
 
-// Defaults built from macros or platform branches live on other lines, so those
-// records still need their whole file to be unchanged.
-function literalDefinition(entry, line) {
-  if (!definitionOf(entry, line)) return false;
+function literalDefault(entry, line) {
   if (entry.defaultByPlatform !== undefined || entry.defaultExpression !== undefined) return false;
-  return entry.kind !== "cvar" || typeof entry.default === "string" &&
+  return typeof entry.default === "string" &&
     new RegExp(`"${entry.name}"\\s*,\\s*"([^"]*)"`).exec(line)?.[1] === entry.default;
+}
+
+// A platform default comes from a macro, so every conditional block defining it must match too.
+// A macro defined in another file cannot be checked here and is refused.
+function samePlatformDefault(entry, line, before, after) {
+  if (entry.defaultByPlatform === undefined || entry.defaultExpression !== undefined) return false;
+  const macro = new RegExp(`"${entry.name}"\\s*,\\s*([A-Za-z_]\\w*)`).exec(line)?.[1];
+  if (!macro) return false;
+  const old = macroBlocks(before, macro);
+  return old !== "" && old === macroBlocks(after, macro);
+}
+
+function macroBlocks(lines, macro) {
+  const defines = new RegExp(`^\\s*#\\s*(?:define|undef)\\s+${macro}\\b`);
+  const blocks = [];
+  let depth = 0;
+  let block = [];
+  for (const line of lines) {
+    if (/^\s*#\s*if/.test(line)) depth += 1;
+    if (depth) block.push(line);
+    else if (defines.test(line)) blocks.push(line);
+    if (depth && /^\s*#\s*endif\b/.test(line)) {
+      depth -= 1;
+      if (!depth) {
+        if (block.some((item) => defines.test(item))) blocks.push(...block);
+        block = [];
+      }
+    }
+  }
+  return blocks.join("\n");
 }
 
 function defaults(entry) {
@@ -195,10 +303,9 @@ async function referenceDocument(entry, context) {
   const moved = !await context.unchanged(entry.file);
   const line = moved ? await context.currentLine(entry) : entry.line;
   if (!line) return null;
-  const encoded = entry.file.split("/").map(encodeURIComponent).join("/");
   return makeDocument({ locator: entry.name, snapshot: context.snapshot,
     revision: moved ? context.current : context.snapshot,
-    url: moved ? `${context.repo}/blob/${context.current}/${encoded}#L${line}` : evidence.url,
+    url: moved ? sourceUrl(context.repo, context.current, entry.file, line) : evidence.url,
     metadata: [`${entry.kind}: ${entry.name}`, ...values, `Flags: ${entry.flags.join(", ") || "none"}`,
       entry.origin ? `Origin: ${entry.origin}` : "", entry.category ? `Category: ${entry.category}` : "",
       moved ? "Note: the definition is unchanged in current source, but other code in its file changed after review. Prefer current source if it contradicts the description." : "",
@@ -218,16 +325,24 @@ async function faqDocument(answer, context, symbolKinds) {
     (answer.related !== undefined && (!Array.isArray(answer.related) || answer.related.length > 64 ||
       answer.related.some((name) => typeof name !== "string" || !IDENTIFIER.test(name))))) return null;
   const citations = [];
+  let moved = false;
   for (const item of answer.citations) {
     if (!object(item) || (item.kind !== undefined && item.kind !== "source") || !text(item.label, 160, { optional: true })) return null;
     const evidence = citation(item.url, context.repo, context.snapshot);
-    if (!evidence || !await context.unchanged(evidence.file)) return null;
-    citations.push(evidence);
+    if (!evidence) return null;
+    if (await context.unchanged(evidence.file)) { citations.push(evidence); continue; }
+    const line = await context.currentCitation(evidence);
+    if (!line) return null;
+    moved = true;
+    citations.push({ ...evidence, line,
+      url: sourceUrl(context.repo, context.current, evidence.file, line, line + evidence.endLine - evidence.line) });
   }
   const prose = answer.answer.replace(/\[\d+\]/g, "");
   return makeDocument({ locator: answer.question, snapshot: context.snapshot, url: citations[0].url,
+    revision: moved ? context.current : context.snapshot,
     metadata: [`FAQ: ${answer.question}`, `Reviewed at: ${answer.reviewedAt}`,
-      ...citations.map((item, index) => `FAQ evidence ${index + 1}: ${answer.citations[index].label || "Source"} — ${item.url}`)],
+      ...citations.map((item, index) => `FAQ evidence ${index + 1}: ${answer.citations[index].label || "Source"} — ${item.url}`),
+      ...(moved ? ["Note: the cited code is unchanged, but other code in those files changed after review. Prefer current source if it contradicts this answer."] : [])],
     prose,
     symbols: [...new Set(answer.related || [])].map((name) => ({ name,
       kind: symbolKinds.get(name) || (name.startsWith("-") ? "param" : "symbol"), weight: 0.9, detail: "Reviewed FAQ" })),

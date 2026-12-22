@@ -113,7 +113,11 @@ export class OpenRouterClient {
       const text = Array.isArray(content)
         ? content.map((part) => part?.text || "").join("")
         : content;
-      const complete = Boolean(text?.trim()) && finishReason !== "length";
+      // A provider that fails partway reports it inside a successful response, sometimes with
+      // the beginning of an answer attached.
+      const providerError = body?.error?.message || choice.error?.message ||
+        (finishReason === "error" ? "The model provider failed before finishing" : "");
+      const complete = Boolean(text?.trim()) && finishReason !== "length" && !providerError;
       const attemptDetails = {
         model: body?.model || selectedModel,
         attempt: attemptNumber,
@@ -136,8 +140,9 @@ export class OpenRouterClient {
       }
 
       if (attempt + 1 < limits.length) {
-        this.logger.warn?.("Retrying truncated OpenRouter completion", {
+        this.logger.warn?.("Retrying incomplete OpenRouter completion", {
           ...attemptDetails,
+          ...(providerError && { error: providerError }),
           nextMaxCompletionTokens: limits[attempt + 1],
         });
         continue;
@@ -145,7 +150,7 @@ export class OpenRouterClient {
 
       const reason = finishReason === "length"
         ? `The model exhausted ${maxCompletionTokens} completion tokens before finishing`
-        : "The model returned an empty answer";
+        : providerError || "The model returned an empty answer";
       throw new OpenRouterError(reason, 502, totalCost);
     }
 

@@ -59,8 +59,7 @@ npm run knowledge:test -- qssm
 `evaluations.json` holds retrieval questions with the file, catalog entry, or
 symbol each answer must be grounded in. Positive expectations must appear within the top
 three results unless they specify another `maxRank`; forbidden evidence and off-topic
-activation are checked too. The current suite contains 35 domain questions and 9
-adversarial off-topic questions.
+activation are checked too, along with adversarial off-topic questions.
 
 ## Reproduce it on another machine
 

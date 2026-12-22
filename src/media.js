@@ -1,3 +1,4 @@
+import { forwardedMessages } from "./context.js";
 import { movieDurationSeconds } from "./video.js";
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -36,10 +37,12 @@ export function messageMedia(message) {
       messageId: message.id,
       author: String(message.member?.displayName || message.author?.globalName || message.author?.username || "Someone").slice(0, 100).toWellFormed(),
       createdTimestamp: Number(message.createdTimestamp) || 0,
-      caption: (message.content || "").slice(0, 500).toWellFormed(),
+      caption: sources.map((source) => source.content).filter(Boolean).join("\n").slice(0, 500).toWellFormed(),
     });
   }
-  for (const attachment of message.attachments?.values?.() || []) {
+  // A forwarded message keeps its media in a snapshot of the original.
+  const sources = [message, ...forwardedMessages(message)];
+  for (const attachment of sources.flatMap((source) => [...(source.attachments?.values?.() || [])])) {
     const type = attachment.contentType?.split(";")[0]?.toLowerCase();
     const unknownType = !type || type === "application/octet-stream";
     const videoExtension = attachment.name?.match(/\.(mp4|mov|webm|avi|mkv|m4v|mpeg|mpg|wmv)$/i)?.[1]?.toLowerCase();
@@ -49,7 +52,7 @@ export function messageMedia(message) {
     const videoMime = VIDEO_TYPES.get(type) || (unknownType && videoExtension ? `video/${videoExtension}` : type);
     add({ url: attachment.url, name: (attachment.name || "media").slice(0, 200), size: Number(attachment.size) || 0, kind: isVideo ? "video" : "image", ...(isVideo && { mimeType: videoMime }) }, [attachment.proxyURL]);
   }
-  for (const embed of message.embeds || []) {
+  for (const embed of sources.flatMap((source) => source.embeds || [])) {
     // Site logos and video thumbnails are unrelated to image questions.
     const type = embed.data?.type || embed.type;
     const image = embed.image || (["image", "gifv"].includes(type) ? embed.thumbnail : null);

@@ -1,3 +1,4 @@
+import { MessageReferenceType } from "discord.js";
 import { renderKnowledgeBlock, renderKnowledgeSystemRules } from "./knowledge/prompt.js";
 
 const SYSTEM_PROMPT = `You are Nullius, a sharp and concise participant in a Discord conversation.
@@ -16,10 +17,58 @@ export function stripBotMention(content, botId) {
   return content.replace(new RegExp(`<@!?${botId}>`, "g"), "").trim();
 }
 
+const MAX_EMBED_CHARACTERS = 1000;
+
+// A forwarded message has no content of its own; Discord sends a snapshot of the original.
+export function forwardedMessages(message) {
+  return [...(message.messageSnapshots?.values?.() || [])];
+}
+
+// Link previews and posts from other bots keep their text in embeds.
+function embedText(embed) {
+  const text = [
+    embed.author?.name,
+    embed.title,
+    embed.description,
+    ...(embed.fields || []).map((field) => `${field.name}: ${field.value}`),
+    embed.footer?.text,
+  ].filter(Boolean).join("\n").trim();
+  return text ? `[Embed] ${text.slice(0, MAX_EMBED_CHARACTERS).toWellFormed()}` : "";
+}
+
+// The words a person would read in a message, including any it forwards or embeds.
+export function readableText(message) {
+  return [
+    message.content?.trim(),
+    ...(message.embeds || []).map(embedText),
+    ...forwardedMessages(message).map((forwarded) => {
+      const text = readableText(forwarded);
+      return text && `[Forwarded message] ${text}`;
+    }),
+  ].filter(Boolean).join("\n");
+}
+
+// Discord stores mentions and custom emoji as numeric IDs, which mean nothing to the model.
+function nameReferences(text, message) {
+  const { users, members, roles, channels } = message.mentions || {};
+  const named = (prefix, name, original) => name ? `${prefix}${name}` : original;
+  return text
+    .replace(/<@!?(\d+)>/g, (original, id) => {
+      const user = users?.get?.(id);
+      return named("@", members?.get?.(id)?.displayName || user?.globalName || user?.username, original);
+    })
+    .replace(/<@&(\d+)>/g, (original, id) => named("@", roles?.get?.(id)?.name, original))
+    .replace(/<#(\d+)>/g, (original, id) => named("#", channels?.get?.(id)?.name, original))
+    .replace(/<a?:(\w+):\d+>/g, ":$1:");
+}
+
 function messageText(message, botId, isInvocation, suppliedMedia = new Set()) {
-  let content = message.content?.trim() || "";
-  if (isInvocation) content = stripBotMention(content, botId);
-  const attachments = [...(message.attachments?.values?.() || [])];
+  // Embed text is written by websites and other bots, so it is only ever quoted as history,
+  // never placed inside the request the model is asked to follow.
+  let content = isInvocation ? stripBotMention(message.content || "", botId) : readableText(message);
+  content = nameReferences(content, message);
+  const attachments = [message, ...forwardedMessages(message)]
+    .flatMap((item) => [...(item.attachments?.values?.() || [])]);
   if (attachments.length) {
     const labels = attachments.map((attachment) => suppliedMedia.has(`${message.id}:${attachment.name}`)
       ? `[Media supplied below: ${attachment.name}]`
@@ -35,7 +84,9 @@ export async function collectReplyChain(message, maxMessages) {
 
   while (current && chain.length < maxMessages) {
     chain.push(current);
-    if (!current.reference?.messageId) break;
+    // A forward points into another channel, whose conversation this one may not be allowed
+    // to see. Its snapshot already holds everything the person chose to share.
+    if (!current.reference?.messageId || current.reference.type === MessageReferenceType.Forward) break;
     try {
       current = await current.fetchReference();
     } catch {

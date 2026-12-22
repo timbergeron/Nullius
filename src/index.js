@@ -29,7 +29,13 @@ async function main() {
   await client.login(config.discord.token);
 
   const app = createWebApp({ config, store, client, openRouter, knowledge });
-  const server = app.listen(config.port, () => {
+  const server = app.listen(config.port, (error) => {
+    // Express reports a failed listen (such as a port already in use) through this callback.
+    // Exiting lets the service manager restart both halves instead of running without a site.
+    if (error) {
+      console.error(`Could not start the setup site on port ${config.port}: ${error.message}`);
+      process.exit(1);
+    }
     console.info(`Nullius setup is available at ${config.publicUrl}`);
   });
 

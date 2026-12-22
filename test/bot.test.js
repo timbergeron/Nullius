@@ -36,7 +36,7 @@ test("never splits an emoji between two messages", () => {
   assert.ok(parts.every((part) => part.isWellFormed()));
 });
 
-async function invokeBot(t, { content, attachments = new Map(), recent = [], knowledge = null, premiumUsed = 0, fetchImpl, onReply = () => {} }) {
+async function invokeBot(t, { content, attachments = new Map(), recent = [], knowledge = null, premiumUsed = 0, saveError = null, fetchImpl, onReply = () => {} }) {
   const config = loadConfig({
     APP_SECRET: "a".repeat(32), DISCORD_CLIENT_ID: "client",
     DISCORD_CLIENT_SECRET: "secret", DISCORD_BOT_TOKEN: "token",
@@ -64,7 +64,7 @@ async function invokeBot(t, { content, attachments = new Map(), recent = [], kno
       getMonthlyUsage() { return { cost: 0 }; },
       getDailyPremiumUsage() { return { used: premiumUsed, day: "2026-10-04" }; },
       async incrementDailyPremiumUsage() { premiumUses += 1; },
-      async addUsageCost(_guildId, cost) { costs.push(cost); },
+      async addUsageCost(_guildId, cost) { costs.push(cost); if (saveError) throw saveError; },
     },
   });
   bot.user = { id: "999" };
@@ -283,6 +283,16 @@ test("a rejected Discord reply is billed once and keeps the answer out of the lo
   assert.equal(result.errors[0][1].error.code, 50013);
   assert.doesNotMatch(JSON.stringify(result.errors), /Private answer text/);
   assert.doesNotThrow(() => result.bot.emit("error", new Error("gateway trouble")));
+});
+
+test("still delivers a paid answer when saving its usage fails", async (t) => {
+  const result = await invokeBot(t, {
+    content: "<@999> hello", saveError: new Error("ENOSPC: no space left on device"),
+    fetchImpl: async () => providerResponse("Hello there."),
+  });
+  assert.equal(result.reply.content, "Hello there.");
+  assert.deepEqual(result.costs, [0.001]);
+  assert.match(JSON.stringify(result.errors), /Could not save usage/);
 });
 
 test("sends evidence citations as source links and keeps chat separate from the question", async (t) => {
