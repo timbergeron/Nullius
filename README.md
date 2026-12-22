@@ -9,7 +9,7 @@ The entire V1 is one Node process:
 - a small encrypted file for per-server configuration;
 - OpenRouter OAuth and chat completions.
 
-There is no conversation database. Only when invoked, Nullius reads a bounded recent-channel window and any explicit reply chain. It does not store message content.
+There is no conversation database. Only when invoked, Nullius reads a bounded recent-channel window and any explicit reply chain. It does not store message content. A forwarded message is read only as the snapshot Discord attached to it; Nullius never follows it back to the channel it came from.
 
 The live [HTML setup guide](https://timbergeron.com/nullius/setup.html) documents the complete Discord, VPS, OpenRouter, testing, and troubleshooting flow.
 
@@ -217,11 +217,12 @@ Point `KNOWLEDGE_SOURCE_QSSM` at a local checkout and run `npm run knowledge:bui
 
 Git sources read the selected commit, including files up to two MiB such as `menu.c`;
 dirty and untracked files are not indexed. Each wiki record is checked against its recorded
-engine revision. A reference record is used while its defining file is unchanged, or while its
-single definition line, including a literal default, is identical in the current file; moved
-records cite the current line and tell the model to prefer current source. Defaults that depend
-on macros or platforms, and reviewed FAQ answers, still require every relevant file to be unchanged. Changed, malformed, or unreviewed records
-are excluded, and source code remains authoritative when notes disagree. The same selected
+engine revision and used while the files it describes are unchanged. When a file has changed
+elsewhere, the evidence itself must be identical: a setting's definition and literal default, the
+conditional block that sets a platform default, or, for a reviewed FAQ answer, the code around
+every line it cites (its function, up to 15 lines either side). Those records cite the current
+line and tell the model to prefer current source. Changed, ambiguous, malformed, or unreviewed records
+are excluded, the build reports how many were skipped, and source code remains authoritative when notes disagree. The same selected
 evidence reaches the draft and review. A local identifier check flags unfamiliar console-like
 tokens in the draft for verification without rejecting valid internal code symbols or adding
 another model call. Index absence is not proof that a setting does not exist.

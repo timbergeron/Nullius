@@ -173,9 +173,75 @@ test("wiki keeps a reference whose definition survived unrelated edits and cites
     entry("run_it", 5, { kind: "command", default: undefined }),
   ], [f.faq("busy", file, { sha: snapshot, citations: [{ url: `${repo}/blob/${snapshot}/${file}#L1` }] })], { reference: { source }, faq: { source } });
   const { documents } = await f.collect();
-  assert.deepEqual(documents.map((d) => d.locator), ["kept", "run_it"]);
+  assert.deepEqual(documents.map((d) => d.locator), ["kept", "run_it", "How to busy?"]);
   assert.equal(documents[0].url, `${repo}/blob/${current}/${file}#L2`);
   assert.equal(documents[0].revision, current);
   assert.equal(documents[0].chunks[0].startLine, 2);
   assert.match(documents[0].chunks[0].body, /Prefer current source/);
+});
+
+// Commit one file twice and collect records reviewed against the first version.
+async function collectAcross(t, before, after, build) {
+  const f = await fixture(t);
+  const file = "Quake/busy.c";
+  const commit = async (lines) => {
+    await writeFile(path.join(f.engine, file), lines.join("\n"));
+    git(f.engine, "add", ".");
+    git(f.engine, "commit", "-qm", "edit");
+    return git(f.engine, "rev-parse", "HEAD");
+  };
+  const sha = await commit(before);
+  const current = await commit(after);
+  const url = (line) => `${repo}/blob/${sha}/${file}#L${line}`;
+  const { entries = [], answers = [] } = build({
+    entry: (name, line, fields) => f.entry(name, file, { line, url: url(line), ...fields }),
+    faq: (id, ...lines) => f.faq(id, file, { sha, citations: lines.map((line) => ({ url: url(line) })) }),
+  });
+  await f.save(entries, answers, { reference: { source: { repo, sha } }, faq: { source: { repo, sha } } });
+  const { documents } = await f.collect();
+  return { documents, current, file };
+}
+
+test("wiki keeps an FAQ while the code around each citation is unchanged", async (t) => {
+  const body = (name, count) => Array.from({ length: count }, (_, index) => `\t${name}_${index} ();`);
+  const before = [
+    "/*", "====", "Steady_f", "====", "*/", "void Steady_f (void)", "{", "\tsteady ();", "}", "", // 1-10
+    "void Edited_f (void)", "{", "\tcited ();", "\told_behaviour ();", "}", "", // 11-16
+    "void Long_f (void)", "{", ...body("step", 60), "}", // cited step_5 is line 24
+  ];
+  const after = ["// new first line", ...before]
+    .map((line) => line.replace("old_behaviour", "new_behaviour").replace("step_50", "different"));
+  const { documents, current, file } = await collectAcross(t, before, after, ({ faq }) => ({ answers: [
+    faq("steady", 8), faq("heading", 2), faq("edited", 13), faq("distant", 24), faq("near", 60), faq("both", 8, 13),
+  ] }));
+  assert.deepEqual(documents.map((d) => d.locator), ["How to steady?", "How to heading?", "How to distant?"]);
+  assert.equal(documents[0].url, `${repo}/blob/${current}/${file}#L9`);
+  assert.equal(documents[0].revision, current);
+  assert.match(documents[0].chunks[0].body, /Prefer current source/);
+  assert.equal(documents[1].url, `${repo}/blob/${current}/${file}#L3`);
+});
+
+test("wiki refuses an FAQ whose cited code is no longer unique", async (t) => {
+  const code = ["void Same_f (void)", "{", "\tcall ();", "}", ""];
+  const { documents } = await collectAcross(t, code, [...code, ...code], ({ faq }) => ({ answers: [faq("copied", 3)] }));
+  assert.deepEqual(documents, []);
+});
+
+test("wiki keeps platform defaults, cvar tables and repeated options only while every part matches", async (t) => {
+  const before = [
+    "#if defined(_WIN32)", '#define KEPT_DEFAULT "5"', "#else", '#define KEPT_DEFAULT "1"', "#endif",
+    "#ifdef __linux__", '#define MOVED_DEFAULT "5"', "#else", '#define MOVED_DEFAULT "1"', "#endif",
+    'cvar_t kept = {"kept", KEPT_DEFAULT};', 'cvar_t moved = {"moved", MOVED_DEFAULT};',
+    'cvar_t elsewhere = {"elsewhere", OTHER_FILE_DEFAULT};',
+    'cvar_t list[] = {', '\t{"listed", "7"},', "};",
+    'if (COM_CheckParm ("-twice"))', 'x = COM_CheckParm ("-twice") + 1;', 'if (COM_CheckParm ("-grew"))',
+  ];
+  const after = ["// new", ...before.map((line) => line.replace("__linux__", "__APPLE__")), 'y = COM_CheckParm ("-grew");'];
+  const platform = { default: "1", defaultByPlatform: { windows: "5", linux: "1" } };
+  const { documents, current, file } = await collectAcross(t, before, after, ({ entry }) => ({ entries: [
+    entry("kept", 11, platform), entry("moved", 12, platform), entry("elsewhere", 13, platform),
+    entry("listed", 15, { default: "7" }), entry("-twice", 18, { kind: "param" }), entry("-grew", 19, { kind: "param" }),
+  ] }));
+  assert.deepEqual(documents.map((d) => d.locator), ["kept", "listed", "-twice"]);
+  assert.equal(documents[2].url, `${repo}/blob/${current}/${file}#L19`);
 });

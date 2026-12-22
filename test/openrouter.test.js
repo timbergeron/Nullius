@@ -255,3 +255,21 @@ test("keeps the cost of a billed truncated attempt when the retry request fails"
     (error) => error.name === "TimeoutError" && error.cost === 0.02,
   );
 });
+
+test("does not post a partial answer when the provider fails midway", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const replies = [
+    completion({ content: "The setting is", finishReason: "error", cost: 0.01 }),
+    completion({ content: "The setting is `fov`.", cost: 0.02 }),
+  ];
+  globalThis.fetch = async () => response(replies.shift());
+  const request = { apiKey: "secret", messages: [], sessionId: "s", userId: "u" };
+  const result = await client().complete(request);
+  assert.equal(result.text, "The setting is `fov`.");
+  assert.ok(Math.abs(result.cost - 0.03) < 1e-9);
+
+  globalThis.fetch = async () => response({ error: { message: "Provider overloaded", code: 502 } });
+  await assert.rejects(client().complete(request), (error) =>
+    error instanceof OpenRouterError && error.status === 502 && error.message === "Provider overloaded");
+});

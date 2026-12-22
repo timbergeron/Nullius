@@ -49,11 +49,11 @@ test("serves the setup page and reports health", async () => {
     assert.match(landing, /Daily frontier review/);
     assert.match(landing, /Add to another Discord server/);
     assert.match(landing, /id="add-another-server" href="auth\/discord"/);
-    assert.match(landing, /property="og:image" content="https:\/\/timbergeron\.com\/nullius\/og\.png"/);
+    assert.match(landing, /property="og:image" content="https:\/\/timbergeron\.com\/nullius\/og\.jpg"/);
 
-    const socialCard = await fetch(`${baseUrl}/og.png`);
+    const socialCard = await fetch(`${baseUrl}/og.jpg`);
     assert.equal(socialCard.status, 200);
-    assert.equal(socialCard.headers.get("content-type"), "image/png");
+    assert.equal(socialCard.headers.get("content-type"), "image/jpeg");
 
     const guide = await fetch(`${baseUrl}/setup.html`);
     assert.equal(guide.status, 200);

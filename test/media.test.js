@@ -244,3 +244,18 @@ test("records unsupported video formats with a useful reason without downloading
   assert.equal(result.omitted[0]?.name, "capture.webm");
   assert.match(result.omitted[0]?.reason || "", /unsupported video format.*MP4 or MOV/);
 });
+
+test("finds media inside a forwarded message the user replies to", () => {
+  const forward = {
+    id: "1", content: "", author: { username: "Maya" }, attachments: new Map(), embeds: [], createdTimestamp: 1000,
+    messageSnapshots: new Map([["0", {
+      content: "Broken sky", embeds: [],
+      attachments: new Map([["a", { name: "sky.png", contentType: "image/png", size: 4, url: "https://cdn.discordapp.com/sky.png" }]]),
+    }]]),
+  };
+  const invocation = { id: "2", content: "<@999> why?", attachments: new Map(), createdTimestamp: 2000, reference: { messageId: "1" } };
+  const { candidates, source } = selectConversationMedia([forward, invocation]);
+  assert.equal(source, "reply");
+  assert.deepEqual(candidates.map(({ name, messageId, author, caption }) => ({ name, messageId, author, caption })),
+    [{ name: "sky.png", messageId: "1", author: "Maya", caption: "Broken sky" }]);
+});

@@ -6,6 +6,7 @@ import {
 import {
   buildLlmMessages,
   collectConversationContext,
+  readableText,
   stripBotMention,
 } from "./context.js";
 import {
@@ -99,7 +100,7 @@ function retrievalContext(context, botId) {
     if (message?.id) selected.set(message.id, message);
   }
   return [...selected.values()]
-    .map((message) => stripBotMention(message.content || "", botId).slice(0, 500))
+    .map((message) => stripBotMention(readableText(message), botId).slice(0, 500))
     .filter(Boolean)
     .join("\n");
 }
@@ -122,6 +123,16 @@ export function createBot({ config, store, openRouter, knowledge = null, logger 
   client.on(Events.Error, (error) => {
     logger.error("Discord client error", loggableError(error));
   });
+
+  // The store counts usage in memory before it writes, so limits hold even if the disk write
+  // fails. An answer that was already paid for should still reach the person who asked.
+  async function recordUsage(write) {
+    try {
+      await write();
+    } catch (error) {
+      logger.error("Could not save usage", loggableError(error));
+    }
+  }
 
   async function answerMessage(message, question, queueMetadata = {}) {
     const startedAt = Date.now();
@@ -230,15 +241,16 @@ export function createBot({ config, store, openRouter, knowledge = null, logger 
       answerModel = answer.model || "";
 
       if (premiumReviewModel && answer.reviewed) {
-        await store.incrementDailyPremiumUsage(
+        await recordUsage(() => store.incrementDailyPremiumUsage(
           message.guildId,
           "qssm",
           qssmPremiumUsage.day,
-        );
+        ));
         logger.info?.(`Premium knowledge review: qssm via ${premiumReviewModel}`);
       }
-      if (usingTrial) await store.incrementTrial(message.guildId);
-      else await store.addUsageCost(message.guildId, answer.cost);
+      await recordUsage(() => usingTrial
+        ? store.incrementTrial(message.guildId)
+        : store.addUsageCost(message.guildId, answer.cost));
       await replyWithoutPings(message, linkCitations(answer.text, retrieved, answer.reviewEvidence));
       outcome = "answered";
     } catch (error) {
@@ -256,9 +268,7 @@ export function createBot({ config, store, openRouter, knowledge = null, logger 
       // Failed completions can still be billed, so they count toward the monthly limit.
       const failedCost = Number(error?.cost) || 0;
       if (ownerKey && failedCost > 0) {
-        await store.addUsageCost(message.guildId, failedCost).catch((usageError) => {
-          logger.error("Could not record failed request cost", loggableError(usageError));
-        });
+        await recordUsage(() => store.addUsageCost(message.guildId, failedCost));
       }
       const credentialProblem = error instanceof OpenRouterError && [401, 402, 403].includes(error.status);
       const response = credentialProblem && ownerKey
